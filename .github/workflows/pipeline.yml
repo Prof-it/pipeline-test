@@ -1,0 +1,84 @@
+# The stages of pipeline.py on GitHub Actions. Copy to .github/workflows/ of your own repository.
+name: Pipeline
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: ${{ github.sha }}
+
+jobs:
+  ci:                                   # test, build, test the container, publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 pipeline.py unit
+      - run: python3 pipeline.py build
+      - run: python3 pipeline.py container-test
+      - name: Push the tested image (main only)
+        id: push
+        if: github.event_name == 'push'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          target="ghcr.io/${GITHUB_REPOSITORY,,}/library-service"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$(jq -r .tested_image .pipeline/state.json)" "$target:$RELEASE"
+          docker push "$target:$RELEASE"
+          digest="$(docker buildx imagetools inspect "$target:$RELEASE" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "image=$target@$digest" >> "$GITHUB_OUTPUT"
+      - name: Report                    # also when a stage failed
+        if: always()
+        run: python3 pipeline.py report >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: unit-test-report
+          path: .pipeline/junit.xml
+          include-hidden-files: true
+
+  dev:                                  # automatic
+    needs: ci
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: dev
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      IMAGE: ${{ needs.ci.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - run: python3 pipeline.py deploy dev --image "$IMAGE"
+      - if: always()
+        run: python3 pipeline.py report >> "$GITHUB_STEP_SUMMARY"
+
+  staging:                              # waits for the reviewers of the environment "staging"
+    needs: [ci, dev]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      IMAGE: ${{ needs.ci.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - run: python3 pipeline.py deploy staging --image "$IMAGE"
+      - if: always()
+        run: python3 pipeline.py report >> "$GITHUB_STEP_SUMMARY"
