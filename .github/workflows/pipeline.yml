@@ -31,10 +31,20 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -o pipefail
           target="ghcr.io/${GITHUB_REPOSITORY,,}/library-service"
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag "$(jq -r .tested_image .pipeline/state.json)" "$target:$RELEASE"
-          docker push "$target:$RELEASE"
+          # The registry sometimes denies the first push to a new package and accepts the next one.
+          for wait in 15 30 60 stop; do
+            docker push --quiet "$target:$RELEASE" 2>&1 | tee "$RUNNER_TEMP/push.log" && break
+            if [[ "$wait" == stop ]] || ! grep -q denied "$RUNNER_TEMP/push.log"; then
+              echo "::error::The image could not be pushed. If it was denied: does this repository have write access to the package?"
+              exit 1
+            fi
+            echo "::warning::Push denied, next attempt in $wait seconds"
+            sleep "$wait"
+          done
           digest="$(docker buildx imagetools inspect "$target:$RELEASE" --format '{{json .Manifest}}' | jq -r .digest)"
           echo "image=$target@$digest" >> "$GITHUB_OUTPUT"
       - name: Report                    # also when a stage failed

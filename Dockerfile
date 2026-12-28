@@ -1,8 +1,7 @@
 FROM python:3.13-slim
 WORKDIR /app
-COPY app/ ./
-# COPY keeps the file permissions of your computer. Make the files readable for every user.
-RUN chmod -R a+rX /app
+# Without --chmod, COPY keeps the file permissions of your computer, and the user below may not be able to read them.
+COPY --chmod=755 app/ ./
 ARG RELEASE=unknown
 ENV RELEASE=$RELEASE PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001
